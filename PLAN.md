@@ -70,9 +70,9 @@ com.clipforge/
 - [ ] Export sheet + Media3 Transformer export
 
 ### Phase 2 — মূল এডিটিং (৩–৪ সপ্তাহ)
-- [ ] মাল্টি-ট্র্যাক টাইমলাইন
-- [ ] Text, Stickers, Overlay, Audio add
-- [ ] Speed, Reverse, Freeze, Crop, Aspect ratio, Background
+- [x] মাল্টি-ট্র্যাক টাইমলাইন (video, text, music)
+- [x] Text, Audio add (Stickers, Overlay বাকি)
+- [x] Speed, Aspect ratio/Crop (Reverse, Freeze, Background বাকি)
 
 ### Phase 3 — পলিশ (৩ সপ্তাহ)
 - [ ] Filters, Adjust, Animations, Transitions

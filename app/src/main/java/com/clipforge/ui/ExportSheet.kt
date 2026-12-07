@@ -29,7 +29,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.clipforge.data.Aspect
+import com.clipforge.data.AudioItem
 import com.clipforge.data.Clip
+import com.clipforge.data.TextItem
 import com.clipforge.engine.CodecCaps
 import com.clipforge.engine.ExportManager
 import com.clipforge.engine.ExportSettings
@@ -37,7 +40,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-fun ExportSheet(clips: List<Clip>, onDismiss: () -> Unit) {
+fun ExportSheet(
+    clips: List<Clip>,
+    texts: List<TextItem>,
+    audio: AudioItem?,
+    aspect: Aspect,
+    onDismiss: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val caps = remember { CodecCaps.query() }
@@ -124,7 +133,7 @@ fun ExportSheet(clips: List<Clip>, onDismiss: () -> Unit) {
                             progress = 0f
                             message = null
                             try {
-                                manager.run(clips, s) { progress = it }
+                                manager.run(clips, texts, audio, aspect, s) { progress = it }
                                 message = "Saved to Movies/ClipForge"
                             } catch (e: CancellationException) {
                                 throw e

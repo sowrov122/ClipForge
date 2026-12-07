@@ -4,12 +4,22 @@ package com.clipforge.engine
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.net.Uri
 import android.provider.MediaStore
+import androidx.media3.common.C
 import androidx.media3.common.Effect
+import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
+import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.FrameDropEffect
+import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
@@ -21,7 +31,11 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
+import com.clipforge.data.Aspect
+import com.clipforge.data.AudioItem
 import com.clipforge.data.Clip
+import com.clipforge.data.TextItem
+import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -29,7 +43,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 data class ExportSettings(
-    val height: Int,
+    val height: Int,   // short side of the output (480 = 480p ... 2160 = 4K)
     val fps: Int,
     val bitrateMbps: Int,
     val hevc: Boolean,
@@ -43,6 +57,56 @@ data class ExportSettings(
     }
 }
 
+private class ConstSpeed(private val s: Float) : SpeedProvider {
+    override fun getSpeed(timeUs: Long): Float = s
+    override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+}
+
+/** Draws every text that is active at the given time onto a full-frame transparent bitmap. */
+private class TextBitmapOverlay(
+    private val texts: List<TextItem>,
+    private val w: Int,
+    private val h: Int,
+) : BitmapOverlay() {
+    private var cacheKey: List<Long>? = null
+    private var cache: Bitmap? = null
+
+    override fun getBitmap(presentationTimeUs: Long): Bitmap {
+        val ms = presentationTimeUs / 1000
+        val active = texts.filter { ms >= it.startMs && ms < it.endMs }
+        val key = active.map { it.id }
+        val cached = cache
+        if (cached != null && key == cacheKey) return cached
+
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        for (t in active) {
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = t.color
+                textSize = t.size * h
+                textAlign = Paint.Align.CENTER
+                setShadowLayer(t.size * h * 0.08f, 0f, 0f, 0xCC000000.toInt())
+            }
+            val lines = t.text.split("\n")
+            val lineH = paint.fontSpacing
+            val top = t.y * h - lineH * lines.size / 2f - paint.fontMetrics.ascent
+            lines.forEachIndexed { i, line -> canvas.drawText(line, t.x * w, top + i * lineH, paint) }
+        }
+        cache = bmp
+        cacheKey = key
+        return bmp
+    }
+}
+
+/** Output width/height for a given aspect and short side. Always even numbers. */
+fun outputSize(aspect: Aspect, clips: List<Clip>, shortSide: Int): Pair<Int, Int> {
+    val first = clips.firstOrNull()
+    val ratio = aspect.ratio ?: (first?.let { it.width.toFloat() / it.height } ?: (16f / 9f))
+    val (w, h) = if (ratio >= 1f) (shortSide * ratio) to shortSide.toFloat()
+    else shortSide.toFloat() to (shortSide / ratio)
+    return ((w.toInt() / 2) * 2) to ((h.toInt() / 2) * 2)
+}
+
 /** Must be called from the main thread (Transformer needs a Looper). */
 class ExportManager(private val context: Context) {
     private var transformer: Transformer? = null
@@ -51,15 +115,62 @@ class ExportManager(private val context: Context) {
         transformer?.cancel()
     }
 
-    suspend fun run(clips: List<Clip>, s: ExportSettings, onProgress: (Float) -> Unit): Uri {
-        val items = clips.map { c ->
-            EditedMediaItem.Builder(c.toMediaItem()).setRemoveAudio(c.muted).build()
-        }
-        val sequence = EditedMediaItemSequence.Builder(*items.toTypedArray()).build()
+    suspend fun run(
+        clips: List<Clip>,
+        texts: List<TextItem>,
+        audio: AudioItem?,
+        aspect: Aspect,
+        s: ExportSettings,
+        onProgress: (Float) -> Unit,
+    ): Uri {
+        val (w, h) = outputSize(aspect, clips, s.height)
+        val totalMs = clips.sumOf { it.lengthMs }
 
-        val videoEffects = mutableListOf<Effect>(Presentation.createForHeight(s.height))
-        videoEffects += FrameDropEffect.createDefaultFrameDropEffect(s.fps.toFloat())
-        val composition = Composition.Builder(sequence)
+        // ----- video track -----
+        val items = clips.map { c ->
+            val b = EditedMediaItem.Builder(c.toMediaItem()).setRemoveAudio(c.muted)
+            if (c.speed != 1f) b.setSpeed(ConstSpeed(c.speed))
+            b.build()
+        }
+        val videoSeq = EditedMediaItemSequence.Builder(*items.toTypedArray()).build()
+        val sequences = mutableListOf(videoSeq)
+
+        // ----- music track -----
+        if (audio != null && totalMs > 200) {
+            val startMs = audio.startMs.coerceIn(0, totalMs - 100)
+            val avail = minOf(audio.durationMs, totalMs - startMs)
+            val mixer = ChannelMixingAudioProcessor().apply {
+                for (ch in 1..2) {
+                    putChannelMixingMatrix(ChannelMixingMatrix.create(ch, ch).scaleBy(audio.volume))
+                }
+            }
+            val mi = MediaItem.Builder()
+                .setUri(audio.uri)
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder().setEndPositionMs(avail).build()
+                )
+                .build()
+            val ai = EditedMediaItem.Builder(mi)
+                .setRemoveVideo(true)
+                .setEffects(Effects(listOf(mixer), emptyList()))
+                .build()
+            val ab = EditedMediaItemSequence.Builder()
+            if (startMs > 0) ab.addGap(startMs * 1000)
+            ab.addItem(ai)
+            sequences += ab.build()
+        }
+
+        // ----- project-wide video effects -----
+        val layout = if (aspect == Aspect.ORIGINAL) Presentation.LAYOUT_SCALE_TO_FIT
+        else Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+        val videoEffects = mutableListOf<Effect>(
+            Presentation.createForWidthAndHeight(w, h, layout),
+            FrameDropEffect.createDefaultFrameDropEffect(s.fps.toFloat()),
+        )
+        if (texts.isNotEmpty()) {
+            videoEffects += OverlayEffect(ImmutableList.of(TextBitmapOverlay(texts, w, h)))
+        }
+        val composition = Composition.Builder(sequences)
             .setEffects(Effects(emptyList(), videoEffects))
             .build()
 

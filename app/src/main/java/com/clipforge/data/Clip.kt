@@ -10,8 +10,12 @@ data class Clip(
     val startMs: Long,
     val endMs: Long,
     val muted: Boolean = false,
+    val speed: Float = 1f,
+    val width: Int = 1920,
+    val height: Int = 1080,
 ) {
-    val lengthMs: Long get() = endMs - startMs
+    /** Length on the timeline (after speed change). */
+    val lengthMs: Long get() = ((endMs - startMs) / speed).toLong().coerceAtLeast(1)
 
     fun toMediaItem(): MediaItem = MediaItem.Builder()
         .setUri(uri)
@@ -26,7 +30,7 @@ data class Clip(
 
 data class Loc(val index: Int, val offsetMs: Long)
 
-/** Global timeline position -> (clip index, offset inside that clip). */
+/** Global timeline position -> (clip index, timeline offset inside that clip). */
 fun locate(clips: List<Clip>, ms: Long): Loc? {
     if (clips.isEmpty()) return null
     var acc = 0L

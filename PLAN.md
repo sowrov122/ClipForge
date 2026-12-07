@@ -7,7 +7,7 @@
 - AndroidX Media3: ExoPlayer (preview), Transformer (export), Effects
 - OpenGL ES / GLSL (filters, adjust)
 - Room (project save), DataStore (settings)
-- Min SDK 29, Target SDK 35
+- Min SDK 26, Target SDK 35
 
 ## Gradle dependencies (Phase 1)
 ```kotlin
@@ -70,9 +70,9 @@ com.clipforge/
 - [ ] Export sheet + Media3 Transformer export
 
 ### Phase 2 — মূল এডিটিং (৩–৪ সপ্তাহ)
-- [x] মাল্টি-ট্র্যাক টাইমলাইন (video, text, music)
-- [x] Text, Audio add (Stickers, Overlay বাকি)
-- [x] Speed, Aspect ratio/Crop (Reverse, Freeze, Background বাকি)
+- [ ] মাল্টি-ট্র্যাক টাইমলাইন
+- [ ] Text, Stickers, Overlay, Audio add
+- [ ] Speed, Reverse, Freeze, Crop, Aspect ratio, Background
 
 ### Phase 3 — পলিশ (৩ সপ্তাহ)
 - [ ] Filters, Adjust, Animations, Transitions

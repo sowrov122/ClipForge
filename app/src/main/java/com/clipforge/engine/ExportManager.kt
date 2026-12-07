@@ -70,6 +70,7 @@ private class TextBitmapOverlay(
     private val texts: List<TextItem>,
     private val w: Int,
     private val h: Int,
+    private val images: Map<Long, Bitmap>,
 ) : BitmapOverlay() {
     private var cacheKey: List<Long>? = null
     private var cache: Bitmap? = null
@@ -84,6 +85,11 @@ private class TextBitmapOverlay(
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         for (t in active) {
+            if (t.imageUri != null) {
+                val b = images[t.id]
+                if (b != null) canvas.drawBitmap(b, t.x * w - b.width / 2f, t.y * h - b.height / 2f, null)
+                continue
+            }
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = t.color
                 textSize = t.size * h
@@ -123,6 +129,7 @@ class ExportManager(private val context: Context) {
         texts: List<TextItem>,
         audio: AudioItem?,
         aspect: Aspect,
+        fill: Boolean,
         s: ExportSettings,
         onProgress: (Float) -> Unit,
     ): Uri {
@@ -131,6 +138,12 @@ class ExportManager(private val context: Context) {
 
         // ----- video track -----
         val items = clips.map { c ->
+            if (c.isImage) {
+                return@map EditedMediaItem.Builder(c.toMediaItem())
+                    .setDurationUs(c.lengthMs * 1000)
+                    .setFrameRate(30)
+                    .build()
+            }
             val b = EditedMediaItem.Builder(c.toMediaItem()).setRemoveAudio(c.muted)
             if (c.speed != 1f) {
                 b.setEffects(
@@ -171,14 +184,21 @@ class ExportManager(private val context: Context) {
         }
 
         // ----- project-wide video effects -----
-        val layout = if (aspect == Aspect.ORIGINAL) Presentation.LAYOUT_SCALE_TO_FIT
-        else Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+        val layout = if (aspect != Aspect.ORIGINAL && fill) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+        else Presentation.LAYOUT_SCALE_TO_FIT
         val videoEffects = mutableListOf<Effect>(
             Presentation.createForWidthAndHeight(w, h, layout),
             FrameDropEffect.createDefaultFrameDropEffect(s.fps.toFloat()),
         )
         if (texts.isNotEmpty()) {
-            videoEffects += OverlayEffect(ImmutableList.of<TextureOverlay>(TextBitmapOverlay(texts, w, h)))
+            val layerImages = withContext(Dispatchers.IO) {
+                texts.filter { it.imageUri != null }.mapNotNull { t ->
+                    loadBitmap(context, t.imageUri!!, (t.size * w).toInt().coerceAtLeast(16))?.let { t.id to it }
+                }.toMap()
+            }
+            videoEffects += OverlayEffect(
+                ImmutableList.of<TextureOverlay>(TextBitmapOverlay(texts, w, h, layerImages))
+            )
         }
         val composition = Composition.Builder(sequences)
             .setEffects(Effects(emptyList(), videoEffects))

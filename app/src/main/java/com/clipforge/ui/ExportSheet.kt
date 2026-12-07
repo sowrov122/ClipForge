@@ -45,6 +45,7 @@ fun ExportSheet(
     texts: List<TextItem>,
     audio: AudioItem?,
     aspect: Aspect,
+    fill: Boolean,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -133,7 +134,7 @@ fun ExportSheet(
                             progress = 0f
                             message = null
                             try {
-                                manager.run(clips, texts, audio, aspect, s) { progress = it }
+                                manager.run(clips, texts, audio, aspect, fill, s) { progress = it }
                                 message = "Saved to Movies/ClipForge"
                             } catch (e: CancellationException) {
                                 throw e

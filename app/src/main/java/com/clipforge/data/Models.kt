@@ -20,6 +20,8 @@ data class TextItem(
     val y: Float = 0.5f,
     val size: Float = 0.07f,
     val color: Int = 0xFFFFFFFF.toInt(),
+    /** If set, this layer is a picture (size = fraction of frame width) instead of text. */
+    val imageUri: Uri? = null,
 )
 
 data class AudioItem(

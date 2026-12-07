@@ -5,6 +5,16 @@ package com.clipforge.ui
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.sp
+import com.clipforge.engine.loadBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -40,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,7 +90,9 @@ private const val DP_PER_SEC = 40f
 private val SPEEDS = listOf(0.25f, 0.5f, 1f, 1.5f, 2f, 3f, 4f)
 private val TEXT_COLORS = listOf(Color.White, Color(0xFFFFEB3B), Color(0xFFFF5252), Color(0xFF22D3EE))
 
-private enum class Tool { NONE, SPEED, RATIO, TEXT, MUSIC }
+private val STICKER_EMOJI = listOf("😀", "😂", "😍", "😎", "🔥", "⭐", "❤️", "👍", "🎉", "✨", "💯", "👀", "🙏", "😢", "🤯", "➡️")
+
+private enum class Tool { NONE, SPEED, RATIO, TEXT, MUSIC, STICKERS, OVERLAY }
 
 @Composable
 fun EditorScreen(vm: EditorViewModel, onClose: () -> Unit) {
@@ -173,6 +186,10 @@ fun EditorScreen(vm: EditorViewModel, onClose: () -> Unit) {
         ActivityResultContracts.GetContent()
     ) { uri -> if (uri != null) vm.setAudio(uri) }
 
+    val imagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri -> if (uri != null) vm.addImageOverlay(uri, playheadMs, total) }
+
     val sel = snapshot.firstOrNull { it.id == vm.selectedId }
     val selText = vm.texts.firstOrNull { it.id == vm.selectedTextId }
     val srcRatio = snapshot.firstOrNull()?.let { it.width.toFloat() / it.height } ?: (16f / 9f)
@@ -216,27 +233,13 @@ fun EditorScreen(vm: EditorViewModel, onClose: () -> Unit) {
                 AndroidView(
                     factory = { PlayerView(it).apply { useController = false; player = exo } },
                     update = {
-                        it.resizeMode = if (vm.aspect == Aspect.ORIGINAL)
+                        it.resizeMode = if (vm.aspect == Aspect.ORIGINAL || !vm.fill)
                             AspectRatioFrameLayout.RESIZE_MODE_FIT else AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
                 vm.texts.filter { playheadMs >= it.startMs && playheadMs < it.endMs }.forEach { t ->
-                    Text(
-                        t.text,
-                        color = Color(t.color),
-                        fontSize = with(density) { (t.size * boxH).toSp() },
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.layout { m, c ->
-                            val p = m.measure(Constraints())
-                            layout(c.maxWidth, c.maxHeight) {
-                                p.place(
-                                    (t.x * c.maxWidth - p.width / 2f).toInt(),
-                                    (t.y * c.maxHeight - p.height / 2f).toInt(),
-                                )
-                            }
-                        },
-                    )
+                    key(t.id) { LayerPreview(t, boxW, boxH) }
                 }
             }
         }
@@ -278,7 +281,8 @@ fun EditorScreen(vm: EditorViewModel, onClose: () -> Unit) {
 
         // ---------- panels + toolbar (scrollable if it gets tall) ----------
         Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
-            if (sel != null && tool == Tool.NONE) {
+            if (sel != null && sel.isImage && tool == Tool.NONE) FreezeLength(vm, sel)
+            if (sel != null && !sel.isImage && tool == Tool.NONE) {
                 var range by remember(sel.id, sel.startMs, sel.endMs) {
                     mutableStateOf(sel.startMs.toFloat()..sel.endMs.toFloat())
                 }
@@ -301,6 +305,7 @@ fun EditorScreen(vm: EditorViewModel, onClose: () -> Unit) {
             when (tool) {
                 Tool.SPEED -> Column(Modifier.padding(horizontal = 16.dp)) {
                     if (sel == null) Text("Tap a clip on the timeline first", color = Color.White)
+                    else if (sel.isImage) Text("Not available for freeze frames", color = Color.White)
                     else Row(
                         Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -315,16 +320,35 @@ fun EditorScreen(vm: EditorViewModel, onClose: () -> Unit) {
                     }
                 }
 
-                Tool.RATIO -> Row(
-                    Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Tool.RATIO -> Column(
+                    Modifier.padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Aspect.entries.forEach { a ->
-                        FilterChip(
-                            selected = vm.aspect == a,
-                            onClick = { vm.aspect = a },
-                            label = { Text(a.label) },
-                        )
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Aspect.entries.forEach { a ->
+                            FilterChip(
+                                selected = vm.aspect == a,
+                                onClick = { vm.aspect = a },
+                                label = { Text(a.label) },
+                            )
+                        }
+                    }
+                    if (vm.aspect != Aspect.ORIGINAL) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = vm.fill,
+                                onClick = { vm.fill = true },
+                                label = { Text("Fill (crop)") },
+                            )
+                            FilterChip(
+                                selected = !vm.fill,
+                                onClick = { vm.fill = false },
+                                label = { Text("Fit (black bars)") },
+                            )
+                        }
                     }
                 }
 
@@ -374,6 +398,32 @@ fun EditorScreen(vm: EditorViewModel, onClose: () -> Unit) {
                     }
                 }
 
+                Tool.STICKERS -> Row(
+                    Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    STICKER_EMOJI.forEach { e ->
+                        TextButton(
+                            onClick = { vm.addText(playheadMs, total, e, 0.18f) },
+                            enabled = total > 0,
+                        ) { Text(e, fontSize = 28.sp) }
+                    }
+                }
+
+                Tool.OVERLAY -> Column(
+                    Modifier.padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Button(
+                        onClick = {
+                            imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        enabled = total > 0,
+                    ) { Text("+ Add picture") }
+                    if (selText != null) TextEditor(vm, selText, total)
+                    else Text("Pick a picture, drag it on the preview, resize with the slider", color = Color.White)
+                }
+
                 Tool.NONE -> {}
             }
 
@@ -389,12 +439,38 @@ fun EditorScreen(vm: EditorViewModel, onClose: () -> Unit) {
                 FilledTonalButton(onClick = {
                     addPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                 }) { Text("Add clip") }
+                FilledTonalButton(
+                    onClick = { vm.freeze(playheadMs) },
+                    enabled = snapshot.isNotEmpty(),
+                ) { Text("Freeze") }
+                FilledTonalButton(
+                    onClick = { sel?.let { vm.reverse(it.id) } },
+                    enabled = sel != null && !sel.isImage,
+                ) { Text("Reverse") }
                 ToolButton("Speed", tool == Tool.SPEED) { tool = if (tool == Tool.SPEED) Tool.NONE else Tool.SPEED }
                 ToolButton("Ratio", tool == Tool.RATIO) { tool = if (tool == Tool.RATIO) Tool.NONE else Tool.RATIO }
                 ToolButton("Text", tool == Tool.TEXT) { tool = if (tool == Tool.TEXT) Tool.NONE else Tool.TEXT }
                 ToolButton("Music", tool == Tool.MUSIC) { tool = if (tool == Tool.MUSIC) Tool.NONE else Tool.MUSIC }
+                ToolButton("Stickers", tool == Tool.STICKERS) { tool = if (tool == Tool.STICKERS) Tool.NONE else Tool.STICKERS }
+                ToolButton("Overlay", tool == Tool.OVERLAY) { tool = if (tool == Tool.OVERLAY) Tool.NONE else Tool.OVERLAY }
             }
         }
+    }
+
+    vm.busy?.let { msg ->
+        AlertDialog(
+            onDismissRequest = {},
+            confirmButton = {},
+            title = { Text(msg) },
+            text = { LinearProgressIndicator(progress = { vm.busyProgress }, modifier = Modifier.fillMaxWidth()) },
+        )
+    }
+    vm.error?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { vm.error = null },
+            confirmButton = { TextButton(onClick = { vm.error = null }) { Text("OK") } },
+            text = { Text(msg) },
+        )
     }
 
     if (showExport) {
@@ -403,6 +479,7 @@ fun EditorScreen(vm: EditorViewModel, onClose: () -> Unit) {
             texts = vm.texts.toList(),
             audio = vm.audio,
             aspect = vm.aspect,
+            fill = vm.fill,
             onDismiss = { showExport = false },
         )
     }
@@ -415,28 +492,79 @@ private fun ToolButton(label: String, active: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun TextEditor(vm: EditorViewModel, t: TextItem, total: Long) {
-    OutlinedTextField(
-        value = t.text,
-        onValueChange = { v -> vm.updateText(t.id) { it.copy(text = v) } },
-        modifier = Modifier.fillMaxWidth(),
-        label = { Text("Text") },
-    )
-    Text("Size", color = Color.White)
-    Slider(
-        value = t.size,
-        onValueChange = { v -> vm.updateText(t.id) { it.copy(size = v) } },
-        valueRange = 0.03f..0.2f,
-    )
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Color", color = Color.White)
-        TEXT_COLORS.forEach { c ->
-            Box(
-                Modifier
-                    .size(if (t.color == c.toArgb()) 34.dp else 26.dp)
-                    .background(c)
-                    .clickable { vm.updateText(t.id) { it.copy(color = c.toArgb()) } }
+private fun FreezeLength(vm: EditorViewModel, c: Clip) {
+    var d by remember(c.id, c.endMs) { mutableFloatStateOf(c.endMs.toFloat()) }
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        Text("Freeze length: ${fmt(d.toLong())}", color = Color.White)
+        Slider(
+            value = d.coerceIn(500f, 10000f),
+            onValueChange = { d = it },
+            valueRange = 500f..10000f,
+            onValueChangeFinished = { vm.setImageDuration(c.id, d.toLong()) },
+        )
+    }
+}
+
+@Composable
+private fun LayerPreview(t: TextItem, boxW: Float, boxH: Float) {
+    val density = LocalDensity.current
+    val place = Modifier.layout { m, c ->
+        val p = m.measure(Constraints())
+        layout(c.maxWidth, c.maxHeight) {
+            p.place(
+                (t.x * c.maxWidth - p.width / 2f).toInt(),
+                (t.y * c.maxHeight - p.height / 2f).toInt(),
             )
+        }
+    }
+    val uri = t.imageUri
+    if (uri == null) {
+        Text(
+            t.text,
+            color = Color(t.color),
+            fontSize = with(density) { (t.size * boxH).toSp() },
+            textAlign = TextAlign.Center,
+            modifier = place,
+        )
+    } else {
+        val context = LocalContext.current
+        val bmp by produceState<ImageBitmap?>(null, uri) {
+            value = withContext(Dispatchers.IO) { loadBitmap(context, uri, 1024)?.asImageBitmap() }
+        }
+        bmp?.let {
+            Image(it, contentDescription = null, modifier = place.width(with(density) { (t.size * boxW).toDp() }))
+        }
+    }
+}
+
+@Composable
+private fun TextEditor(vm: EditorViewModel, t: TextItem, total: Long) {
+    val isImage = t.imageUri != null
+    if (!isImage) {
+        OutlinedTextField(
+            value = t.text,
+            onValueChange = { v -> vm.updateText(t.id) { it.copy(text = v) } },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Text") },
+        )
+    }
+    Text(if (isImage) "Picture size" else "Size", color = Color.White)
+    Slider(
+        value = t.size.coerceIn(if (isImage) 0.05f else 0.03f, if (isImage) 0.95f else 0.3f),
+        onValueChange = { v -> vm.updateText(t.id) { it.copy(size = v) } },
+        valueRange = if (isImage) 0.05f..0.95f else 0.03f..0.3f,
+    )
+    if (!isImage) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Color", color = Color.White)
+            TEXT_COLORS.forEach { c ->
+                Box(
+                    Modifier
+                        .size(if (t.color == c.toArgb()) 34.dp else 26.dp)
+                        .background(c)
+                        .clickable { vm.updateText(t.id) { it.copy(color = c.toArgb()) } }
+                )
+            }
         }
     }
     if (total > 1000) {
@@ -451,7 +579,8 @@ private fun TextEditor(vm: EditorViewModel, t: TextItem, total: Long) {
             valueRange = 0f..total.toFloat(),
         )
     }
-    Text("Drag on the preview to move the text", color = Color.White)
+    TextButton(onClick = { vm.deleteText(t.id) }) { Text("Delete") }
+    Text("Drag on the preview to move it", color = Color.White)
 }
 
 @Composable
@@ -497,7 +626,7 @@ private fun Timeline(
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         Text(
-                            "${i + 1}${if (c.muted) " muted" else ""}${if (c.speed != 1f) " ${c.speed}x" else ""}\n${fmt(c.lengthMs)}",
+                            "${i + 1}${if (c.isImage) " freeze" else ""}${if (c.muted) " muted" else ""}${if (c.speed != 1f) " ${c.speed}x" else ""}\n${fmt(c.lengthMs)}",
                             color = Color.White,
                             modifier = Modifier.padding(4.dp),
                         )
@@ -512,7 +641,7 @@ private fun Timeline(
                         .width(((t.endMs - t.startMs) / 1000f * DP_PER_SEC).dp)
                         .height(22.dp)
                         .background(if (t.id == selectedTextId) Color(0xFFFFB300) else Color(0xFF8D6E63)),
-                ) { Text(t.text, color = Color.White, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp)) }
+                ) { Text(if (t.imageUri != null) "Image" else t.text, color = Color.White, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp)) }
             }
             // row 2: music bar
             if (audio != null) {

@@ -13,19 +13,26 @@ data class Clip(
     val speed: Float = 1f,
     val width: Int = 1920,
     val height: Int = 1080,
+    /** A still picture shown for (endMs - startMs), e.g. a freeze frame. */
+    val isImage: Boolean = false,
 ) {
     /** Length on the timeline (after speed change). */
     val lengthMs: Long get() = ((endMs - startMs) / speed).toLong().coerceAtLeast(1)
 
-    fun toMediaItem(): MediaItem = MediaItem.Builder()
-        .setUri(uri)
-        .setClippingConfiguration(
-            MediaItem.ClippingConfiguration.Builder()
-                .setStartPositionMs(startMs)
-                .setEndPositionMs(endMs)
+    fun toMediaItem(): MediaItem =
+        if (isImage) {
+            MediaItem.Builder().setUri(uri).setImageDurationMs(endMs - startMs).build()
+        } else {
+            MediaItem.Builder()
+                .setUri(uri)
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(startMs)
+                        .setEndPositionMs(endMs)
+                        .build()
+                )
                 .build()
-        )
-        .build()
+        }
 }
 
 data class Loc(val index: Int, val offsetMs: Long)

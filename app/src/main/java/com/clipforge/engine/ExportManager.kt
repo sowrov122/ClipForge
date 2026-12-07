@@ -15,12 +15,15 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
+import androidx.media3.common.audio.SpeedChangingAudioProcessor
 import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.SpeedChangeEffect
+import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -129,7 +132,14 @@ class ExportManager(private val context: Context) {
         // ----- video track -----
         val items = clips.map { c ->
             val b = EditedMediaItem.Builder(c.toMediaItem()).setRemoveAudio(c.muted)
-            if (c.speed != 1f) b.setSpeed(ConstSpeed(c.speed))
+            if (c.speed != 1f) {
+                b.setEffects(
+                    Effects(
+                        listOf(SpeedChangingAudioProcessor(ConstSpeed(c.speed))),
+                        listOf(SpeedChangeEffect(c.speed)),
+                    )
+                )
+            }
             b.build()
         }
         val videoSeq = EditedMediaItemSequence.Builder(*items.toTypedArray()).build()
@@ -168,7 +178,7 @@ class ExportManager(private val context: Context) {
             FrameDropEffect.createDefaultFrameDropEffect(s.fps.toFloat()),
         )
         if (texts.isNotEmpty()) {
-            videoEffects += OverlayEffect(ImmutableList.of(TextBitmapOverlay(texts, w, h)))
+            videoEffects += OverlayEffect(ImmutableList.of<TextureOverlay>(TextBitmapOverlay(texts, w, h)))
         }
         val composition = Composition.Builder(sequences)
             .setEffects(Effects(emptyList(), videoEffects))

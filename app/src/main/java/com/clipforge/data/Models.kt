@@ -22,6 +22,11 @@ data class TextItem(
     val color: Int = 0xFFFFFFFF.toInt(),
     /** If set, this layer is a picture (size = fraction of frame width) instead of text. */
     val imageUri: Uri? = null,
+    /** If set, this layer is a video playing on top of the main video (picture-in-picture). */
+    val videoUri: Uri? = null,
+    /** height / width, for picture and video layers. */
+    val aspect: Float = 0.5625f,
+    val sourceDurationMs: Long = 0,
 )
 
 data class AudioItem(

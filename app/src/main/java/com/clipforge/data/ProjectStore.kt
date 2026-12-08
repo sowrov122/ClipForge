@@ -34,6 +34,7 @@ class ProjectStore(context: Context) {
                     put("id", t.id); put("text", t.text); put("start", t.startMs); put("end", t.endMs)
                     put("x", t.x.toDouble()); put("y", t.y.toDouble()); put("size", t.size.toDouble())
                     put("color", t.color); put("image", t.imageUri?.toString() ?: "")
+                    put("video", t.videoUri?.toString() ?: ""); put("aspect", t.aspect.toDouble()); put("srcDur", t.sourceDurationMs)
                 })
             }
         })
@@ -75,6 +76,8 @@ class ProjectStore(context: Context) {
                 endMs = t.getLong("end"), x = t.optDouble("x", 0.5).toFloat(), y = t.optDouble("y", 0.5).toFloat(),
                 size = t.optDouble("size", 0.07).toFloat(), color = t.optInt("color", 0xFFFFFFFF.toInt()),
                 imageUri = t.optString("image").takeIf { it.isNotEmpty() }?.let { Uri.parse(it) },
+                videoUri = t.optString("video").takeIf { it.isNotEmpty() }?.let { Uri.parse(it) },
+                aspect = t.optDouble("aspect", 0.5625).toFloat(), sourceDurationMs = t.optLong("srcDur"),
             )
         }
         val audio = o.optJSONObject("audio")?.let { a ->

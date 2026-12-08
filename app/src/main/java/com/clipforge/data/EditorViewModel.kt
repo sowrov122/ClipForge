@@ -3,6 +3,7 @@ package com.clipforge.data
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.compose.runtime.getValue
@@ -151,7 +152,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 store.load(id)?.let { (name, snap) ->
                     // Drop media that is no longer readable (deleted, or permission lost).
                     val okClips = snap.clips.filter { canRead(it.uri) }
-                    val okTexts = snap.texts.filter { it.imageUri == null || canRead(it.imageUri) }
+                    val okTexts = snap.texts.filter {
+                        (it.imageUri == null || canRead(it.imageUri)) && (it.videoUri == null || canRead(it.videoUri))
+                    }
                     val okAudio = snap.audio?.takeIf { canRead(it.uri) }
                     val missing = (snap.clips.size - okClips.size) + (snap.texts.size - okTexts.size) +
                         (if (snap.audio != null && okAudio == null) 1 else 0)
@@ -264,7 +267,39 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- text / stickers / picture layers ----------
     fun addImageOverlay(uri: Uri, atMs: Long, totalMs: Long) {
         keepAccess(uri)
-        addText(atMs, totalMs, text = "", size = 0.3f, imageUri = uri)
+        viewModelScope.launch {
+            val aspect = withContext(Dispatchers.IO) { imageAspect(uri) }
+            addText(atMs, totalMs, text = "", size = 0.3f, imageUri = uri, aspect = aspect)
+        }
+    }
+
+    private fun imageAspect(uri: Uri): Float = try {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        getApplication<Application>().contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
+        if (o.outWidth > 0 && o.outHeight > 0) o.outHeight.toFloat() / o.outWidth else 1f
+    } catch (e: Exception) {
+        1f
+    }
+
+    /** A second video shown on top of the main video (picture-in-picture). */
+    fun addVideoOverlay(uri: Uri, atMs: Long, totalMs: Long) {
+        keepAccess(uri)
+        viewModelScope.launch {
+            val m = withContext(Dispatchers.IO) { meta(uri) }
+            if (m.durationMs <= 0) {
+                error = "Could not read this video."
+                return@launch
+            }
+            val s = atMs.coerceIn(0, maxOf(0L, totalMs - 500))
+            val e = minOf(s + m.durationMs, totalMs).coerceAtLeast(s + 500)
+            val t = TextItem(
+                nextId++, "", s, e, x = 0.72f, y = 0.28f, size = 0.4f,
+                videoUri = uri, aspect = m.height.toFloat() / m.width, sourceDurationMs = m.durationMs,
+            )
+            texts.add(t)
+            selectedTextId = t.id
+            selectedId = null
+        }
     }
 
     fun addText(
@@ -273,10 +308,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         text: String = "Text",
         size: Float = 0.07f,
         imageUri: Uri? = null,
+        aspect: Float = 0.5625f,
     ) {
         val s = atMs.coerceIn(0, maxOf(0L, totalMs - 500))
         val e = minOf(totalMs, s + 3000).coerceAtLeast(s + 500)
-        val t = TextItem(nextId++, text, s, e, size = size, imageUri = imageUri)
+        val t = TextItem(nextId++, text, s, e, size = size, imageUri = imageUri, aspect = aspect)
         texts.add(t)
         selectedTextId = t.id
         selectedId = null

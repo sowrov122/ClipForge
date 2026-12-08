@@ -13,17 +13,21 @@ import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.audio.SpeedChangingAudioProcessor
 import androidx.media3.common.audio.SpeedProvider
+import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.OverlaySettings
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.effect.TextureOverlay
+import androidx.media3.effect.VideoCompositorSettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -45,6 +49,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 
 data class ExportSettings(
     val height: Int,   // short side of the output (480 = 480p ... 2160 = 4K)
@@ -66,7 +71,7 @@ private class ConstSpeed(private val s: Float) : SpeedProvider {
     override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
 }
 
-/** Draws every text that is active at the given time onto a full-frame transparent bitmap. */
+/** Draws text, emoji and picture layers that are active at the given time onto a full-frame bitmap. */
 private class TextBitmapOverlay(
     private val texts: List<TextItem>,
     private val w: Int,
@@ -133,6 +138,16 @@ class ExportManager(private val context: Context) {
         activeDone?.completeExceptionally(ExportCancelledException())
     }
 
+    private fun transparentPng(): File {
+        val f = File(context.cacheDir, "clear2x2.png")
+        if (!f.exists()) {
+            FileOutputStream(f).use {
+                Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+        }
+        return f
+    }
+
     suspend fun run(
         clips: List<Clip>,
         texts: List<TextItem>,
@@ -145,30 +160,68 @@ class ExportManager(private val context: Context) {
     ): Uri {
         val (w, h) = outputSize(aspect, clips, s.height)
         val totalMs = clips.sumOf { it.lengthMs }
+        val layout = if (aspect != Aspect.ORIGINAL && fill) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+        else Presentation.LAYOUT_SCALE_TO_FIT
 
-        // ----- video track -----
-        val items = clips.map { c ->
+        // Picture-in-picture videos (latest added = on top) and flat layers (text, emoji, pictures).
+        val videoLayers = texts.filter { it.videoUri != null }.sortedByDescending { it.id }
+        val flatLayers = texts.filter { it.videoUri == null }
+        val composite = videoLayers.isNotEmpty()
+
+        fun clipItem(c: Clip, keepAudio: Boolean): EditedMediaItem {
             if (c.isImage) {
-                return@map EditedMediaItem.Builder(c.toMediaItem())
-                    .setDurationUs(c.lengthMs * 1000)
-                    .setFrameRate(30)
-                    .build()
+                val b = EditedMediaItem.Builder(c.toMediaItem()).setDurationUs(c.lengthMs * 1000).setFrameRate(30)
+                if (composite) b.setEffects(Effects(emptyList(), listOf(Presentation.createForWidthAndHeight(w, h, layout))))
+                return b.build()
             }
-            val b = EditedMediaItem.Builder(c.toMediaItem()).setRemoveAudio(c.muted)
+            val b = EditedMediaItem.Builder(c.toMediaItem()).setRemoveAudio(c.muted || !keepAudio)
+            val audioProcs = mutableListOf<AudioProcessor>()
+            val videoFx = mutableListOf<Effect>()
             if (c.speed != 1f) {
-                b.setEffects(
-                    Effects(
-                        listOf(SpeedChangingAudioProcessor(ConstSpeed(c.speed))),
-                        listOf(SpeedChangeEffect(c.speed)),
-                    )
-                )
+                audioProcs += SpeedChangingAudioProcessor(ConstSpeed(c.speed))
+                videoFx += SpeedChangeEffect(c.speed)
             }
-            b.build()
+            if (composite) videoFx += Presentation.createForWidthAndHeight(w, h, layout)
+            if (audioProcs.isNotEmpty() || videoFx.isNotEmpty()) b.setEffects(Effects(audioProcs, videoFx))
+            return b.build()
         }
-        val videoSeq = EditedMediaItemSequence.Builder(*items.toTypedArray()).build()
-        val sequences = mutableListOf(videoSeq)
 
-        // ----- music track -----
+        // ----- video tracks -----
+        // Media3 draws the FIRST sequence on top and follows its timing. To get the PiP videos above
+        // the main video we use: [main (invisible, drives timing)] + [PiP videos] + [main copy (visible, bottom)].
+        val sequences = mutableListOf<EditedMediaItemSequence>()
+        sequences += EditedMediaItemSequence.Builder(*clips.map { clipItem(it, true) }.toTypedArray()).build()
+        if (composite) {
+            for (o in videoLayers) {
+                val pw = ((o.size * w).toInt() / 2 * 2).coerceAtLeast(16)
+                val ph = ((pw * o.aspect).toInt() / 2 * 2).coerceAtLeast(16)
+                val items = mutableListOf<EditedMediaItem>()
+                if (o.startMs > 0) {
+                    items += EditedMediaItem.Builder(
+                        MediaItem.Builder().setUri(Uri.fromFile(transparentPng())).setImageDurationMs(o.startMs).build()
+                    ).setDurationUs(o.startMs * 1000).setFrameRate(30).build()
+                }
+                val mi = MediaItem.Builder()
+                    .setUri(o.videoUri!!)
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(0)
+                            .setEndPositionMs(o.endMs - o.startMs)
+                            .build()
+                    )
+                    .build()
+                items += EditedMediaItem.Builder(mi)
+                    .setRemoveAudio(true)
+                    .setEffects(
+                        Effects(emptyList(), listOf(Presentation.createForWidthAndHeight(pw, ph, Presentation.LAYOUT_SCALE_TO_FIT)))
+                    )
+                    .build()
+                sequences += EditedMediaItemSequence.Builder(*items.toTypedArray()).build()
+            }
+            sequences += EditedMediaItemSequence.Builder(*clips.map { clipItem(it, false) }.toTypedArray()).build()
+        }
+
+        // ----- music track (audio only, always last) -----
         if (audio != null && totalMs > 200) {
             val startMs = audio.startMs.coerceIn(0, totalMs - 100)
             val avail = minOf(audio.durationMs, totalMs - startMs)
@@ -194,26 +247,42 @@ class ExportManager(private val context: Context) {
         }
 
         // ----- project-wide video effects -----
-        val layout = if (aspect != Aspect.ORIGINAL && fill) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
-        else Presentation.LAYOUT_SCALE_TO_FIT
         val videoEffects = mutableListOf<Effect>(
             Presentation.createForWidthAndHeight(w, h, layout),
             FrameDropEffect.createDefaultFrameDropEffect(s.fps.toFloat()),
         )
         if (!look.isNeutral) videoEffects += ColorLookEffect(look, totalMs)
-        if (texts.isNotEmpty()) {
+        if (flatLayers.isNotEmpty()) {
             val layerImages = withContext(Dispatchers.IO) {
-                texts.filter { it.imageUri != null }.mapNotNull { t ->
+                flatLayers.filter { it.imageUri != null }.mapNotNull { t ->
                     loadBitmap(context, t.imageUri!!, (t.size * w).toInt().coerceAtLeast(16))?.let { t.id to it }
                 }.toMap()
             }
             videoEffects += OverlayEffect(
-                ImmutableList.of<TextureOverlay>(TextBitmapOverlay(texts, w, h, layerImages))
+                ImmutableList.of<TextureOverlay>(TextBitmapOverlay(flatLayers, w, h, layerImages))
             )
         }
-        val composition = Composition.Builder(sequences)
-            .setEffects(Effects(emptyList(), videoEffects))
-            .build()
+
+        val builder = Composition.Builder(sequences).setEffects(Effects(emptyList(), videoEffects))
+        if (composite) {
+            builder.setVideoCompositorSettings(object : VideoCompositorSettings {
+                override fun getOutputSize(inputSizes: List<Size>): Size = Size(w, h)
+
+                override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
+                    // input 0 = invisible timing copy, 1..n = PiP videos, last = visible main video
+                    if (inputId == 0) return OverlaySettings.Builder().setAlphaScale(0f).build()
+                    val o = videoLayers.getOrNull(inputId - 1) ?: return OverlaySettings.Builder().build()
+                    val tMs = presentationTimeUs / 1000
+                    val visible = tMs >= o.startMs && tMs < o.endMs
+                    return OverlaySettings.Builder()
+                        .setAlphaScale(if (visible) 1f else 0f)
+                        .setBackgroundFrameAnchor(o.x * 2f - 1f, 1f - o.y * 2f)
+                        .setOverlayFrameAnchor(0f, 0f)
+                        .build()
+                }
+            })
+        }
+        val composition = builder.build()
 
         val encoderFactory = DefaultEncoderFactory.Builder(context)
             .setRequestedVideoEncoderSettings(

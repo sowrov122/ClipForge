@@ -85,7 +85,7 @@ object ReverseEngine {
         }
         val composition = Composition.Builder(EditedMediaItemSequence.Builder(*items.toTypedArray()).build()).build()
 
-        val out = File(context.cacheDir, "rev_$newId.mp4")
+        val out = File(File(context.filesDir, "media").apply { mkdirs() }, "rev_${System.currentTimeMillis()}.mp4")
         if (out.exists()) out.delete()
 
         val done = CompletableDeferred<Unit>()

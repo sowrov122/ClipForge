@@ -37,6 +37,7 @@ import androidx.media3.transformer.VideoEncoderSettings
 import com.clipforge.data.Aspect
 import com.clipforge.data.AudioItem
 import com.clipforge.data.Clip
+import com.clipforge.data.Look
 import com.clipforge.data.TextItem
 import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.CompletableDeferred
@@ -116,12 +117,20 @@ fun outputSize(aspect: Aspect, clips: List<Clip>, shortSide: Int): Pair<Int, Int
     return ((w.toInt() / 2) * 2) to ((h.toInt() / 2) * 2)
 }
 
+class ExportCancelledException : Exception("Export cancelled")
+
 /** Must be called from the main thread (Transformer needs a Looper). */
 class ExportManager(private val context: Context) {
     private var transformer: Transformer? = null
+    private var activeDone: CompletableDeferred<Unit>? = null
 
+    /**
+     * Transformer.cancel() calls NEITHER onCompleted NOR onError, so we must finish the
+     * waiting coroutine ourselves, otherwise the export screen waits forever.
+     */
     fun cancel() {
         transformer?.cancel()
+        activeDone?.completeExceptionally(ExportCancelledException())
     }
 
     suspend fun run(
@@ -130,6 +139,7 @@ class ExportManager(private val context: Context) {
         audio: AudioItem?,
         aspect: Aspect,
         fill: Boolean,
+        look: Look,
         s: ExportSettings,
         onProgress: (Float) -> Unit,
     ): Uri {
@@ -190,6 +200,7 @@ class ExportManager(private val context: Context) {
             Presentation.createForWidthAndHeight(w, h, layout),
             FrameDropEffect.createDefaultFrameDropEffect(s.fps.toFloat()),
         )
+        if (!look.isNeutral) videoEffects += ColorLookEffect(look, totalMs)
         if (texts.isNotEmpty()) {
             val layerImages = withContext(Dispatchers.IO) {
                 texts.filter { it.imageUri != null }.mapNotNull { t ->
@@ -214,6 +225,7 @@ class ExportManager(private val context: Context) {
         if (out.exists()) out.delete()
 
         val done = CompletableDeferred<Unit>()
+        activeDone = done
         val t = Transformer.Builder(context)
             .setVideoMimeType(if (s.hevc) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
@@ -244,9 +256,13 @@ class ExportManager(private val context: Context) {
                 delay(250)
             }
             done.await()
+        } catch (e: Exception) {
+            out.delete()
+            throw e
         } finally {
             if (!done.isCompleted) t.cancel()
             transformer = null
+            activeDone = null
         }
         onProgress(1f)
         return saveToGallery(out)

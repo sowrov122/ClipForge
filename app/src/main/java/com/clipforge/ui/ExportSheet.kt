@@ -19,6 +19,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -32,8 +33,10 @@ import androidx.compose.ui.unit.dp
 import com.clipforge.data.Aspect
 import com.clipforge.data.AudioItem
 import com.clipforge.data.Clip
+import com.clipforge.data.Look
 import com.clipforge.data.TextItem
 import com.clipforge.engine.CodecCaps
+import com.clipforge.engine.ExportCancelledException
 import com.clipforge.engine.ExportManager
 import com.clipforge.engine.ExportSettings
 import kotlinx.coroutines.CancellationException
@@ -46,12 +49,14 @@ fun ExportSheet(
     audio: AudioItem?,
     aspect: Aspect,
     fill: Boolean,
+    look: Look,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val caps = remember { CodecCaps.query() }
     val manager = remember { ExportManager(context) }
+    DisposableEffect(Unit) { onDispose { manager.cancel() } }
 
     val allowed = remember {
         ExportSettings.HEIGHTS.filter { it.first <= caps.maxHeight }
@@ -134,8 +139,10 @@ fun ExportSheet(
                             progress = 0f
                             message = null
                             try {
-                                manager.run(clips, texts, audio, aspect, fill, s) { progress = it }
+                                manager.run(clips, texts, audio, aspect, fill, look, s) { progress = it }
                                 message = "Saved to Movies/ClipForge"
+                            } catch (e: ExportCancelledException) {
+                                message = "Export cancelled"
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {

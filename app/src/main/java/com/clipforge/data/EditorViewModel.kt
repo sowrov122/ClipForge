@@ -1,6 +1,7 @@
 package com.clipforge.data
 
 import android.app.Application
+import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -18,10 +19,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private class Meta(val durationMs: Long, val width: Int, val height: Int)
 
 class EditorViewModel(app: Application) : AndroidViewModel(app) {
+    private val store = ProjectStore(app)
+
     val clips = mutableStateListOf<Clip>()
     val texts = mutableStateListOf<TextItem>()
     var selectedId by mutableStateOf<Long?>(null)
@@ -30,15 +36,165 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     var aspect by mutableStateOf(Aspect.ORIGINAL)
     /** true = fill the frame (crop), false = fit inside (black bars). Only matters when aspect != ORIGINAL. */
     var fill by mutableStateOf(true)
+    var look by mutableStateOf(Look())
+
     var busy by mutableStateOf<String?>(null)
     var busyProgress by mutableFloatStateOf(0f)
     var error by mutableStateOf<String?>(null)
+
+    var projectId by mutableStateOf<String?>(null)
+    var projectName by mutableStateOf("")
+    val projects = mutableStateListOf<ProjectInfo>()
+
     private var nextId = 1L
+
+    // ---------- undo / redo ----------
+    private val undoStack = ArrayDeque<ProjectSnapshot>()
+    private val redoStack = ArrayDeque<ProjectSnapshot>()
+    private var current: ProjectSnapshot? = null
+    var canUndo by mutableStateOf(false)
+    var canRedo by mutableStateOf(false)
+
+    fun snapshot() = ProjectSnapshot(clips.toList(), texts.toList(), audio, aspect, fill, look)
+
+    /** Call (debounced) whenever the project may have changed. Pushes history and auto-saves. */
+    fun record() {
+        val s = snapshot()
+        val cur = current
+        if (cur == null) {
+            current = s
+            persist(s)
+            return
+        }
+        if (s == cur) return
+        undoStack.addLast(cur)
+        while (undoStack.size > 50) undoStack.removeFirst()
+        redoStack.clear()
+        current = s
+        canUndo = true
+        canRedo = false
+        persist(s)
+    }
+
+    fun undo() {
+        val prev = undoStack.removeLastOrNull() ?: return
+        current?.let { redoStack.addLast(it) }
+        applySnapshot(prev)
+        current = prev
+        canUndo = undoStack.isNotEmpty()
+        canRedo = true
+        persist(prev)
+    }
+
+    fun redo() {
+        val next = redoStack.removeLastOrNull() ?: return
+        current?.let { undoStack.addLast(it) }
+        applySnapshot(next)
+        current = next
+        canUndo = true
+        canRedo = redoStack.isNotEmpty()
+        persist(next)
+    }
+
+    private fun applySnapshot(s: ProjectSnapshot) {
+        clips.clear(); clips.addAll(s.clips)
+        texts.clear(); texts.addAll(s.texts)
+        audio = s.audio
+        aspect = s.aspect
+        fill = s.fill
+        look = s.look
+        selectedId = null
+        selectedTextId = null
+    }
+
+    // ---------- projects ----------
+    private fun persist(s: ProjectSnapshot) {
+        val id = projectId ?: return
+        if (s.clips.isEmpty()) return
+        val name = projectName
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                store.save(id, name, s)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun refreshProjects() {
+        viewModelScope.launch {
+            val list = withContext(Dispatchers.IO) { store.list() }
+            projects.clear()
+            projects.addAll(list)
+        }
+    }
+
+    fun newProject() {
+        reset()
+        projectId = System.currentTimeMillis().toString()
+        projectName = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date())
+    }
+
+    fun deleteProject(id: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { store.delete(id) }
+            if (projectId == id) {
+                reset()
+                projectId = null
+            }
+            refreshProjects()
+        }
+    }
+
+    fun openProject(id: String, onOpened: () -> Unit) {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                store.load(id)?.let { (name, snap) ->
+                    // Drop media that is no longer readable (deleted, or permission lost).
+                    val okClips = snap.clips.filter { canRead(it.uri) }
+                    val okTexts = snap.texts.filter { it.imageUri == null || canRead(it.imageUri) }
+                    val okAudio = snap.audio?.takeIf { canRead(it.uri) }
+                    val missing = (snap.clips.size - okClips.size) + (snap.texts.size - okTexts.size) +
+                        (if (snap.audio != null && okAudio == null) 1 else 0)
+                    Triple(name, snap.copy(clips = okClips, texts = okTexts, audio = okAudio), missing)
+                }
+            }
+            if (loaded == null) {
+                error = "Could not open this project."
+                return@launch
+            }
+            val (name, snap, missing) = loaded
+            reset()
+            applySnapshot(snap)
+            projectId = id
+            projectName = name
+            nextId = (snap.clips.map { it.id } + snap.texts.map { it.id }).maxOrNull()?.plus(1) ?: 1L
+            current = snap
+            if (missing > 0) error = "$missing media file(s) could not be found and were removed."
+            onOpened()
+        }
+    }
+
+    private fun canRead(u: Uri): Boolean = try {
+        getApplication<Application>().contentResolver.openAssetFileDescriptor(u, "r")?.use { true } ?: false
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun keepAccess(u: Uri) {
+        try {
+            getApplication<Application>().contentResolver
+                .takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun mediaDir() = File(getApplication<Application>().filesDir, "media").apply { mkdirs() }
 
     // ---------- clips ----------
     fun addUris(uris: List<Uri>, onDone: () -> Unit = {}) {
         viewModelScope.launch {
             for (u in uris) {
+                keepAccess(u)
                 val m = withContext(Dispatchers.IO) { meta(u) }
                 if (m.durationMs > 0) {
                     clips.add(Clip(nextId++, u, m.durationMs, 0, m.durationMs, width = m.width, height = m.height))
@@ -100,9 +256,16 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         clips[i] = c.copy(startMs = s, endMs = e)
     }
 
-    // ---------- text ----------
-    fun addImageOverlay(uri: Uri, atMs: Long, totalMs: Long) =
+    fun setImageDuration(id: Long, ms: Long) {
+        val i = clips.indexOfFirst { it.id == id }
+        if (i >= 0) clips[i] = clips[i].copy(startMs = 0, endMs = ms, sourceDurationMs = ms)
+    }
+
+    // ---------- text / stickers / picture layers ----------
+    fun addImageOverlay(uri: Uri, atMs: Long, totalMs: Long) {
+        keepAccess(uri)
         addText(atMs, totalMs, text = "", size = 0.3f, imageUri = uri)
+    }
 
     fun addText(
         atMs: Long,
@@ -131,15 +294,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- music ----------
     fun setAudio(uri: Uri) {
+        keepAccess(uri)
         viewModelScope.launch {
             val m = withContext(Dispatchers.IO) { meta(uri) }
             if (m.durationMs > 0) audio = AudioItem(uri, m.durationMs)
         }
-    }
-
-    fun setImageDuration(id: Long, ms: Long) {
-        val i = clips.indexOfFirst { it.id == id }
-        if (i >= 0) clips[i] = clips[i].copy(startMs = 0, endMs = ms, sourceDurationMs = ms)
     }
 
     // ---------- freeze frame ----------
@@ -150,7 +309,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val srcMs = c.startMs + (loc.offsetMs * c.speed).toLong()
         val id = nextId++
         viewModelScope.launch {
-            val file = File(getApplication<Application>().cacheDir, "freeze_$id.jpg")
+            val file = File(mediaDir(), "freeze_${System.currentTimeMillis()}.jpg")
             val dims = withContext(Dispatchers.IO) {
                 val r = MediaMetadataRetriever()
                 try {
@@ -223,7 +382,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         audio = null
         aspect = Aspect.ORIGINAL
         fill = true
+        look = Look()
         selectedId = null
         selectedTextId = null
+        undoStack.clear()
+        redoStack.clear()
+        current = null
+        canUndo = false
+        canRedo = false
     }
 }

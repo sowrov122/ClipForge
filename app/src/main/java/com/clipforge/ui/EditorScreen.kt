@@ -1,8 +1,15 @@
-@file:OptIn(UnstableApi::class, ExperimentalMaterial3Api::class)
+@file:OptIn(UnstableApi::class, ExperimentalMaterial3Api::class, FlowPreview::class)
 
 package com.clipforge.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.runtime.snapshotFlow
+import androidx.media3.common.Effect
+import com.clipforge.data.FilterType
+import com.clipforge.engine.ColorLookEffect
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -92,7 +99,7 @@ private val TEXT_COLORS = listOf(Color.White, Color(0xFFFFEB3B), Color(0xFFFF525
 
 private val STICKER_EMOJI = listOf("😀", "😂", "😍", "😎", "🔥", "⭐", "❤️", "👍", "🎉", "✨", "💯", "👀", "🙏", "😢", "🤯", "➡️")
 
-private enum class Tool { NONE, SPEED, RATIO, TEXT, MUSIC, STICKERS, OVERLAY }
+private enum class Tool { NONE, SPEED, RATIO, TEXT, MUSIC, STICKERS, OVERLAY, LOOK }
 
 @Composable
 fun EditorScreen(vm: EditorViewModel, onClose: () -> Unit) {
@@ -179,11 +186,24 @@ fun EditorScreen(vm: EditorViewModel, onClose: () -> Unit) {
         }
     }
 
+    BackHandler { vm.record(); onClose() }
+
+    // Undo history + auto-save: watch the whole project, settle for 300 ms, then record.
+    LaunchedEffect(Unit) {
+        snapshotFlow { vm.snapshot() }.debounce(300).collect { vm.record() }
+    }
+
+    // Live preview of filter + adjust (fades are export-only).
+    LaunchedEffect(vm.look) {
+        val l = vm.look.copy(fadeInMs = 0, fadeOutMs = 0)
+        exo.setVideoEffects(if (l.isNeutral) emptyList<Effect>() else listOf<Effect>(ColorLookEffect(l, 0)))
+    }
+
     val addPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(30)
     ) { uris -> if (uris.isNotEmpty()) vm.addUris(uris) }
     val audioPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
+        ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) vm.setAudio(uri) }
 
     val imagePicker = rememberLauncherForActivityResult(
@@ -200,7 +220,9 @@ fun EditorScreen(vm: EditorViewModel, onClose: () -> Unit) {
             Modifier.fillMaxWidth().padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = onClose) { Text("Close") }
+            TextButton(onClick = { vm.record(); onClose() }) { Text("Close") }
+            TextButton(onClick = { vm.undo() }, enabled = vm.canUndo) { Text("Undo") }
+            TextButton(onClick = { vm.redo() }, enabled = vm.canRedo) { Text("Redo") }
             Spacer(Modifier.weight(1f))
             Button(
                 onClick = { exo.pause(); showExport = true },
@@ -373,7 +395,7 @@ fun EditorScreen(vm: EditorViewModel, onClose: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { audioPicker.launch("audio/*") }) {
+                        Button(onClick = { audioPicker.launch(arrayOf("audio/*")) }) {
                             Text(if (vm.audio == null) "Add music" else "Change music")
                         }
                         if (vm.audio != null) {
@@ -396,6 +418,44 @@ fun EditorScreen(vm: EditorViewModel, onClose: () -> Unit) {
                             )
                         }
                     }
+                }
+
+                Tool.LOOK -> Column(
+                    Modifier.padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterType.entries.forEach { f ->
+                            FilterChip(
+                                selected = vm.look.filter == f,
+                                onClick = { vm.look = vm.look.copy(filter = f) },
+                                label = { Text(f.label) },
+                            )
+                        }
+                    }
+                    if (vm.look.filter != FilterType.NONE) {
+                        LookSlider("Filter strength", vm.look.intensity, 0f..1f) { vm.look = vm.look.copy(intensity = it) }
+                    }
+                    LookSlider("Brightness", vm.look.brightness, -1f..1f) { vm.look = vm.look.copy(brightness = it) }
+                    LookSlider("Contrast", vm.look.contrast, -1f..1f) { vm.look = vm.look.copy(contrast = it) }
+                    LookSlider("Saturation", vm.look.saturation, -1f..1f) { vm.look = vm.look.copy(saturation = it) }
+                    LookSlider("Warmth", vm.look.warmth, -1f..1f) { vm.look = vm.look.copy(warmth = it) }
+                    Text("Fade in ${"%.1f".format(vm.look.fadeInMs / 1000f)}s (export)", color = Color.White)
+                    Slider(
+                        value = vm.look.fadeInMs / 1000f,
+                        onValueChange = { vm.look = vm.look.copy(fadeInMs = (it * 1000).toLong()) },
+                        valueRange = 0f..3f,
+                    )
+                    Text("Fade out ${"%.1f".format(vm.look.fadeOutMs / 1000f)}s (export)", color = Color.White)
+                    Slider(
+                        value = vm.look.fadeOutMs / 1000f,
+                        onValueChange = { vm.look = vm.look.copy(fadeOutMs = (it * 1000).toLong()) },
+                        valueRange = 0f..3f,
+                    )
+                    TextButton(onClick = { vm.look = com.clipforge.data.Look() }) { Text("Reset look") }
                 }
 
                 Tool.STICKERS -> Row(
@@ -451,6 +511,7 @@ fun EditorScreen(vm: EditorViewModel, onClose: () -> Unit) {
                 ToolButton("Ratio", tool == Tool.RATIO) { tool = if (tool == Tool.RATIO) Tool.NONE else Tool.RATIO }
                 ToolButton("Text", tool == Tool.TEXT) { tool = if (tool == Tool.TEXT) Tool.NONE else Tool.TEXT }
                 ToolButton("Music", tool == Tool.MUSIC) { tool = if (tool == Tool.MUSIC) Tool.NONE else Tool.MUSIC }
+                ToolButton("Look", tool == Tool.LOOK) { tool = if (tool == Tool.LOOK) Tool.NONE else Tool.LOOK }
                 ToolButton("Stickers", tool == Tool.STICKERS) { tool = if (tool == Tool.STICKERS) Tool.NONE else Tool.STICKERS }
                 ToolButton("Overlay", tool == Tool.OVERLAY) { tool = if (tool == Tool.OVERLAY) Tool.NONE else Tool.OVERLAY }
             }
@@ -480,6 +541,7 @@ fun EditorScreen(vm: EditorViewModel, onClose: () -> Unit) {
             audio = vm.audio,
             aspect = vm.aspect,
             fill = vm.fill,
+            look = vm.look,
             onDismiss = { showExport = false },
         )
     }
@@ -489,6 +551,12 @@ fun EditorScreen(vm: EditorViewModel, onClose: () -> Unit) {
 private fun ToolButton(label: String, active: Boolean, onClick: () -> Unit) {
     if (active) Button(onClick = onClick) { Text(label) }
     else FilledTonalButton(onClick = onClick) { Text(label) }
+}
+
+@Composable
+private fun LookSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+    Text("$label ${(value * 100).toInt()}", color = Color.White)
+    Slider(value = value.coerceIn(range.start, range.endInclusive), onValueChange = onChange, valueRange = range)
 }
 
 @Composable

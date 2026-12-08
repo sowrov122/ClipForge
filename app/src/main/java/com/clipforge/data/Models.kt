@@ -30,3 +30,33 @@ data class AudioItem(
     val startMs: Long = 0,
     val volume: Float = 1f,
 )
+
+enum class FilterType(val label: String) {
+    NONE("None"), BW("B&W"), SEPIA("Sepia"), WARM("Warm"),
+    COOL("Cool"), VINTAGE("Vintage"), VIVID("Vivid"), FADE("Fade"),
+}
+
+/** Project-wide colour look. Adjust values are -1..1, 0 = unchanged. */
+data class Look(
+    val filter: FilterType = FilterType.NONE,
+    val intensity: Float = 1f,
+    val brightness: Float = 0f,
+    val contrast: Float = 0f,
+    val saturation: Float = 0f,
+    val warmth: Float = 0f,
+    val fadeInMs: Long = 0,
+    val fadeOutMs: Long = 0,
+) {
+    val isNeutral: Boolean
+        get() = filter == FilterType.NONE && brightness == 0f && contrast == 0f &&
+            saturation == 0f && warmth == 0f && fadeInMs == 0L && fadeOutMs == 0L
+}
+
+data class ProjectSnapshot(
+    val clips: List<Clip>,
+    val texts: List<TextItem>,
+    val audio: AudioItem?,
+    val aspect: Aspect,
+    val fill: Boolean,
+    val look: Look,
+)

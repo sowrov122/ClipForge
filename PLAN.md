@@ -75,8 +75,8 @@ com.clipforge/
 - [ ] Speed, Reverse, Freeze, Crop, Aspect ratio, Background
 
 ### Phase 3 — পলিশ (৩ সপ্তাহ)
-- [ ] Filters, Adjust, Animations, Transitions
-- [ ] Undo/Redo, Project save/restore
+- [x] Filters, Adjust (+ fade in/out)  - [ ] Animations, Transitions
+- [x] Undo/Redo, Project save/restore (auto-save)
 
 ### Phase 4 — AI (৪+ সপ্তাহ)
 - [ ] Auto captions (Whisper)
